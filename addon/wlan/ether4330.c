@@ -179,6 +179,8 @@ struct Ctlr {
 	Block	*rsp;
 	Block	*scanb;
 	int	scansecs;
+	char	scanssid[WNameLen + 1];
+	int	scanssidlen;
 	int	status;
 	int	chipid;
 	int	chiprev;
@@ -250,7 +252,7 @@ static Cmdtab cmds[] = {
 	{CMdebug,	"debug", 2},
 	{CMjoin,	"join", 5},
 	{CMdisassoc,	"disassoc", 2},
-	{CMescan,	"escan", 2},
+	{CMescan,	"escan", 3},
 	{CMcountry,	"country", 2},
 	{CMcreate,	"create", 4},
 	{CMdown,	"down", 1},
@@ -1950,9 +1952,9 @@ wlscanstart(Ctlr *ctl)
 {
 	/* version[4] action[2] sync_id[2] ssidlen[4] ssid[32] bssid[6] bss_type[1]
 		scan_type[1] nprobes[4] active_time[4] passive_time[4] home_time[4]
-		nchans[2] nssids[2] chans[nchans][2] ssids[nssids][32] */
+		nchans[2] nssids[2] chans[nchans][2] ssids[nssids][32+4] */
 	/* hack - this is only correct on a little-endian cpu */
-	static uchar params[4+2+2+4+32+6+1+1+4*4+2+2+14*2+32+4] = {
+	static uchar base_params[4+2+2+4+32+6+1+1+4*4+2+2+14*2+32+4] = {
 		1,0,0,0,
 		1,0,
 		0x34,0x12,
@@ -1971,6 +1973,27 @@ wlscanstart(Ctlr *ctl)
 		0x08,0x2b,0x09,0x2b,0x0a,0x2b,0x0b,0x2b,0x0c,0x2b,0x0d,0x2b,0x0e,0x2b,
 		0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
 	};
+
+	uchar params[sizeof base_params];
+	memmove(params, base_params, sizeof params);
+
+	if(ctl->scanssidlen > 0){
+		int n = ctl->scanssidlen;
+		/* ssidlen at offset 8 */
+		params[8] = n;
+		params[9] = 0;
+		params[10] = 0;
+		params[11] = 0;
+		/* ssid at offset 12 */
+		memmove(params + 12, ctl->scanssid, n);
+		/* ssids[0] at end: 4 bytes length + 32 bytes ssid */
+		int ssids_off = sizeof params - 32 - 4;
+		params[ssids_off] = n;
+		params[ssids_off+1] = 0;
+		params[ssids_off+2] = 0;
+		params[ssids_off+3] = 0;
+		memmove(params + ssids_off + 4, ctl->scanssid, n);
+	}
 
 	wlcmdint(ctl, 49, 0);	/* PASSIVE_SCAN */
 	wlsetvar(ctl, "escan", params, sizeof params);
@@ -2492,7 +2515,16 @@ etherbcmctl(Ether* edev, const void* buf, long n)
 		if (ctlr->status != Disconnected)
 			wlcmdint(ctlr, 52, atoi(cb->f[1]));	/* DISASSOC */
 		break;
-	case CMescan:		/* escan seconds */
+	case CMescan:		/* escan seconds [ssid] */
+		if(cb->f[2] != nil){
+			int n = strlen(cb->f[2]);
+			n = MIN(n, WNameLen);
+			memmove(ctlr->scanssid, cb->f[2], n);
+			ctlr->scanssid[n] = 0;
+			ctlr->scanssidlen = n;
+		}else{
+			ctlr->scanssidlen = 0;
+		}
 		etherbcmscan(edev, atoi(cb->f[1]));
 		break;
 	case CMcountry:		/* country alpha2 */
